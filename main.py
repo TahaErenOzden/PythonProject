@@ -1,18 +1,20 @@
+import os
+os.environ["TOKENIZERS_PARALLELISM"] = "false"  # tokenizers uyarısını kapat
+
 import torch
-from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoTokenizer
 import pyttsx3
+import sounddevice as sd
+import numpy as np
+import speech_recognition as sr
 
 # -------------------------
-# 1) MODEL YÜKLEME
+# 1) MODEL YÜKLEME (CPU veya M4 CPU)
 # -------------------------
 print("📥 Loading model... (this may take a while first time)")
-model_name = "google/flan-t5-small"  # Hugging Face modeli
+model_name = "microsoft/DialoGPT-medium"  # Chatbot için uygun model
 tokenizer = AutoTokenizer.from_pretrained(model_name)
-model = AutoModelForSeq2SeqLM.from_pretrained(
-    model_name,
-    torch_dtype=torch.float16,
-    device_map="auto"
-)
+model = AutoModelForCausalLM.from_pretrained(model_name)
 
 # -------------------------
 # 2) SES MOTORU
@@ -25,19 +27,25 @@ for v in voices:
         engine.setProperty('voice', v.id)
         break
 
-
 def speak(text):
     engine.say(text)
     engine.runAndWait()
 
-
 # -------------------------
-# 3) MİKROFON YERİNE INPUT()
+# 3) MİKROFON (sounddevice)
 # -------------------------
-def listen():
-    text = input("You: ")  # Mikrofon yerine direkt yaz
-    return text
+r = sr.Recognizer()
 
+def listen(duration=5):
+    print("🎤 Speak now...")
+    recording = sd.rec(int(duration * 16000), samplerate=16000, channels=1, dtype='int16')
+    sd.wait()
+    audio_data = sr.AudioData(recording.tobytes(), 16000, 2)
+    try:
+        text = r.recognize_google(audio_data, language="en-US")
+        return text
+    except:
+        return "Sorry, I didn't catch that."
 
 # -------------------------
 # 4) SEVİYE SÖZLÜĞÜ
@@ -54,28 +62,15 @@ levels = {
 current_level = "A1"
 correct_streak = 0
 
-
 # -------------------------
 # 5) CHAT FONKSİYONU
 # -------------------------
 def chat_with_level(user_input, level):
-    prompt = f"""
-    {levels[level]}
-    Correct the user's mistakes gently.
-    User said: "{user_input}"
-    Reply in short and clear sentences.
-    """
-    inputs = tokenizer(
-        prompt,
-        return_tensors="pt",
-        padding=True,  # attention mask üretir
-        truncation=True
-    ).to(model.device)
-
-    outputs = model.generate(**inputs, max_new_tokens=120)
+    prompt = f"{levels[level]} User said: '{user_input}'. Reply in short and clear sentences."
+    inputs = tokenizer.encode(prompt + tokenizer.eos_token, return_tensors="pt")
+    outputs = model.generate(inputs, max_length=100, pad_token_id=tokenizer.eos_token_id)
     reply = tokenizer.decode(outputs[0], skip_special_tokens=True)
     return reply
-
 
 # -------------------------
 # 6) SEVİYE KONTROLÜ
@@ -97,7 +92,6 @@ def update_level(is_correct, current_level):
             return new_level
     return current_level
 
-
 # -------------------------
 # 7) ANA DÖNGÜ
 # -------------------------
@@ -106,10 +100,12 @@ speak("Hello! Let's start practicing English.")
 
 while True:
     user_input = listen()
+    print("You:", user_input)
+
     reply = chat_with_level(user_input, current_level)
     print("Bot:", reply)
     speak(reply)
 
-    # basit doğruluk ölçümü
+    # Basit doğruluk ölçümü
     is_correct = len(user_input.split()) > 2
     current_level = update_level(is_correct, current_level)
